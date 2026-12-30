@@ -137,6 +137,19 @@ for bin in rmtfs tqftpserv diag-router mata-sensord 81voltd; do
     done
 done
 
+# Native GPU-accelerated Sailfish Silica Camera app (mata-camera)
+if [ -f "$SCRIPT_DIR/out/mata-camera/mata-camera" ]; then
+    sudo install -m 0755 "$SCRIPT_DIR/out/mata-camera/mata-camera" "$MNT/usr/bin/mata-camera"
+    sudo mkdir -p "$MNT/usr/share/mata-camera/qml"
+    sudo install -m 0644 "$SCRIPT_DIR/mata-camera/qml/mata-camera.qml" "$MNT/usr/share/mata-camera/qml/mata-camera.qml"
+    sudo install -m 0644 "$SCRIPT_DIR/mata-camera/mata-camera.desktop" "$MNT/usr/share/applications/mata-camera.desktop"
+    # Hide hybris-only stock jolla-camera from home screen (non-destructive)
+    if [ -f "$MNT/usr/share/applications/jolla-camera.desktop" ]; then
+        sudo sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$MNT/usr/share/applications/jolla-camera.desktop"
+    fi
+    echo "  + /usr/bin/mata-camera (native GPU camera app)"
+fi
+
 echo "=== [7/8] Applying overlay configs, USB-C SSH hardening, and enabling services ==="
 sudo cp -a "$SCRIPT_DIR/overlay/." "$MNT/"
 sudo chmod 0755 "$MNT/usr/bin/mata-mm2ofono.py" "$MNT/usr/bin/setup-bt-address.sh"

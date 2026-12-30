@@ -30,6 +30,8 @@ MM_MODEM_IFACE = "org.freedesktop.ModemManager1.Modem"
 MM_3GPP_IFACE = "org.freedesktop.ModemManager1.Modem.Modem3gpp"
 MM_SIMPLE_IFACE = "org.freedesktop.ModemManager1.Modem.Simple"
 MM_MSG_IFACE = "org.freedesktop.ModemManager1.Modem.Messaging"
+MM_VOICE_IFACE = "org.freedesktop.ModemManager1.Modem.Voice"
+MM_CALL_IFACE = "org.freedesktop.ModemManager1.Call"
 MM_SIM_IFACE = "org.freedesktop.ModemManager1.Sim"
 MM_BEARER_IFACE = "org.freedesktop.ModemManager1.Bearer"
 MM_SMS_IFACE = "org.freedesktop.ModemManager1.Sms"
@@ -215,6 +217,12 @@ MODEM_XML = """
     <method name="GetCardIdentifier"><arg name="iccid" type="s" direction="out"/></method>
     <method name="GetSubscriberIdentity"><arg name="imsi" type="s" direction="out"/></method>
     <method name="GetServiceProviderName"><arg name="spn" type="s" direction="out"/></method>
+    <method name="GetAll">
+      <arg name="version" type="i" direction="out"/>
+      <arg name="iccid" type="s" direction="out"/>
+      <arg name="imsi" type="s" direction="out"/>
+      <arg name="spn" type="s" direction="out"/>
+    </method>
     <signal name="CardIdentifierChanged"><arg name="iccid" type="s"/></signal>
     <signal name="SubscriberIdentityChanged"><arg name="imsi" type="s"/></signal>
     <signal name="ServiceProviderNameChanged"><arg name="spn" type="s"/></signal>
@@ -272,6 +280,31 @@ CTX_XML = """
   </interface>
 </node>
 """
+
+CALL_XML = """
+<node>
+  <interface name="org.ofono.VoiceCall">
+    <method name="GetProperties"><arg name="properties" type="a{sv}" direction="out"/></method>
+    <method name="Answer"/>
+    <method name="Hangup"/>
+    <signal name="PropertyChanged"><arg name="name" type="s"/><arg name="value" type="v"/></signal>
+    <signal name="DisconnectReason"><arg name="reason" type="s"/></signal>
+  </interface>
+</node>
+"""
+
+
+def mm_call_state_to_ofono(state: int) -> str:
+    # MMCallState: 0=UNKNOWN, 1=DIALING, 2=RINGING_OUT, 3=RINGING_IN, 4=ACTIVE, 5=HELD, 6=WAITING, 7=TERMINATED
+    return {
+        1: "dialing",
+        2: "alerting",
+        3: "incoming",
+        4: "active",
+        5: "held",
+        6: "waiting",
+        7: "disconnected",
+    }.get(int(state), "disconnected")
 
 
 def prefix_to_netmask(prefix: int) -> str:
@@ -373,10 +406,13 @@ class MataMM2Ofono:
         self.ctx_bearer_path = None
         self._load_ctx_state()
 
-        # SMS tracking
+        # SMS & Voice call tracking
         self.seen_sms = set()
         self.sms_sub_id = None
         self.sent_msg_counter = 0
+        self.calls = {}  # ofono_path -> {"mm_path": str, "reg_id": int, "number": str, "state": str}
+        self.call_counter = 0
+        self.failed_recovery_tried = False
 
     def _load_ctx_state(self):
         try:
@@ -566,6 +602,13 @@ class MataMM2Ofono:
             return True
 
         state = int(m.get("State", 0))
+        if state == -1 and not self.failed_recovery_tried:  # MM_MODEM_STATE_FAILED (SIM init race on boot)
+            self.failed_recovery_tried = True
+            log.warning("Modem %s is in FAILED state on boot; scheduling ModemManager restart in 6s...", mm_path)
+            GLib.timeout_add_seconds(6, self._recover_failed_mm)
+            return True
+        if state >= 3:
+            self.failed_recovery_tried = False
         if state == 3 and self.powered:  # DISABLED
             log.info("Auto-enabling ModemManager modem %s...", mm_path)
             try:
@@ -726,7 +769,101 @@ class MataMM2Ofono:
         if first_seen:
             self._subscribe_sms(mm_path)
 
+        self._sync_voice_calls(mm_path)
+
         return True
+
+    def _recover_failed_mm(self):
+        log.info("Restarting ModemManager to recover from early-boot SIM init race...")
+        os.system("systemctl restart ModemManager &")
+        return False
+
+    def _call_props(self, c: dict):
+        return {
+            "LineIdentification": v_str(c.get("number", "")),
+            "State": v_str(c.get("state", "disconnected")),
+            "Multiparty": v_bool(False),
+            "Emergency": v_bool(False),
+            "RemoteHeld": v_bool(False),
+            "RemoteMultiparty": v_bool(False),
+        }
+
+    def _register_call(self, mm_call_path: str, number: str, state: str) -> str:
+        for opath, c in self.calls.items():
+            if c["mm_path"] == mm_call_path:
+                return opath
+        self.call_counter += 1
+        opath = f"{MODEM_PATH}/voicecall{self.call_counter:02d}"
+        info = Gio.DBusNodeInfo.new_for_xml(CALL_XML)
+        reg_id = self.conn.register_object(opath, info.interfaces[0], self.handle_call, None, None)
+        self.calls[opath] = {"mm_path": mm_call_path, "reg_id": reg_id, "number": number, "state": state}
+        self.emit(MODEM_PATH, "org.ofono.VoiceCallManager", "CallAdded", "(oa{sv})", (opath, self._call_props(self.calls[opath])))
+        log.info("VoiceCall added: %s (%s, %s)", opath, number, state)
+        return opath
+
+    def _remove_call(self, opath: str):
+        c = self.calls.pop(opath, None)
+        if not c:
+            return
+        self.emit(opath, "org.ofono.VoiceCall", "DisconnectReason", "(s)", ("remote",))
+        self.emit(MODEM_PATH, "org.ofono.VoiceCallManager", "CallRemoved", "(o)", (opath,))
+        try:
+            self.conn.unregister_object(c["reg_id"])
+        except Exception:
+            pass
+        log.info("VoiceCall removed: %s", opath)
+
+    def _sync_voice_calls(self, mm_path: str):
+        try:
+            v = self.mm_get_all(mm_path, MM_VOICE_IFACE)
+            mm_calls = [str(p) for p in v.get("Calls", [])]
+        except Exception:
+            return
+
+        active_mm = set()
+        for cp in mm_calls:
+            try:
+                c = self.mm_get_all(cp, MM_CALL_IFACE)
+                st = mm_call_state_to_ofono(int(c.get("State", 7)))
+                num = str(c.get("Number", ""))
+                if st == "disconnected":
+                    continue
+                active_mm.add(cp)
+                opath = self._register_call(cp, num, st)
+                if self.calls[opath]["state"] != st:
+                    self.calls[opath]["state"] = st
+                    self.emit_prop(opath, "org.ofono.VoiceCall", "State", v_str(st))
+            except Exception:
+                pass
+
+        for opath in list(self.calls.keys()):
+            if self.calls[opath]["mm_path"] not in active_mm:
+                self._remove_call(opath)
+
+    def handle_call(self, conn, sender, path, iface, method, params, inv):
+        c = self.calls.get(path)
+        if not c:
+            inv.return_dbus_error("org.ofono.Error.Failed", "Call not found")
+            return
+        if method == "GetProperties":
+            inv.return_value(GLib.Variant("(a{sv})", (self._call_props(c),)))
+        elif method == "Answer":
+            try:
+                self.mm_call(c["mm_path"], MM_CALL_IFACE, "Accept")
+                c["state"] = "active"
+                self.emit_prop(path, "org.ofono.VoiceCall", "State", v_str("active"))
+                inv.return_value(None)
+            except Exception as e:
+                inv.return_dbus_error("org.ofono.Error.Failed", str(e))
+        elif method == "Hangup":
+            try:
+                self.mm_call(c["mm_path"], MM_CALL_IFACE, "Hangup")
+            except Exception as e:
+                log.warning("Hangup warning: %s", e)
+            self._remove_call(path)
+            inv.return_value(None)
+        else:
+            inv.return_dbus_error("org.ofono.Error.NotImplemented", method)
 
     def _apply_bearer(self, b: dict):
         iface = str(b.get("Interface", ""))
@@ -884,6 +1021,8 @@ class MataMM2Ofono:
                 inv.return_value(GLib.Variant("(s)", (self.imsi,)))
             elif method == "GetServiceProviderName":
                 inv.return_value(GLib.Variant("(s)", (self.spn or self.operator_name,)))
+            elif method == "GetAll":
+                inv.return_value(GLib.Variant("(isss)", (1, self.iccid, self.imsi, self.spn or self.operator_name)))
             else:
                 inv.return_dbus_error("org.ofono.Error.NotImplemented", method)
             return
@@ -961,10 +1100,34 @@ class MataMM2Ofono:
             if method == "GetProperties":
                 inv.return_value(GLib.Variant("(a{sv})", (self.vcmgr_props(),)))
             elif method == "GetCalls":
-                inv.return_value(GLib.Variant("(a(oa{sv}))", ([],)))
+                arr = [(op, self._call_props(c)) for op, c in self.calls.items()]
+                inv.return_value(GLib.Variant("(a(oa{sv}))", (arr,)))
             elif method == "Dial":
-                inv.return_dbus_error("org.ofono.Error.NotImplemented", "VoLTE/IMS voice not yet implemented")
+                number, _hide = params.unpack()
+                log.info("VoiceCallManager.Dial(%s)", number)
+                if not self.mm_modem_path:
+                    inv.return_dbus_error("org.ofono.Error.Failed", "No modem")
+                    return
+                try:
+                    res = self.mm_call(
+                        self.mm_modem_path, MM_VOICE_IFACE, "CreateCall",
+                        GLib.Variant("(a{sv})", ({"number": v_str(number)},)),
+                    )
+                    mm_call_path = res.unpack()[0]
+                    self.mm_call(mm_call_path, MM_CALL_IFACE, "Start", None, timeout_ms=20000)
+                    opath = self._register_call(mm_call_path, number, "dialing")
+                    inv.return_value(GLib.Variant("(o)", (opath,)))
+                except Exception as e:
+                    log.error("Dial failed: %s", e)
+                    inv.return_dbus_error("org.ofono.Error.Failed", str(e))
             elif method == "HangupAll":
+                if self.mm_modem_path:
+                    try:
+                        self.mm_call(self.mm_modem_path, MM_VOICE_IFACE, "HangupAll")
+                    except Exception as e:
+                        log.warning("HangupAll warning: %s", e)
+                for opath in list(self.calls.keys()):
+                    self._remove_call(opath)
                 inv.return_value(None)
             return
 
