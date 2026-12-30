@@ -1,0 +1,12 @@
+[Unit]
+Description=Set persistent WCN3990 Bluetooth public BD_ADDR
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/setup-bt-address.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

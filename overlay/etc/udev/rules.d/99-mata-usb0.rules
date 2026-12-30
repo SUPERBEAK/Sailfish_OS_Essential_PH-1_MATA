@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="usb0", RUN+="/bin/sh -c '/sbin/ip link set usb0 up; /sbin/ip addr replace 192.168.2.15/24 dev usb0'"

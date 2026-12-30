@@ -1,0 +1,12 @@
+[Unit]
+Description=Qualcomm remotefs service
+After=tqftpserv.service
+Wants=tqftpserv.service
+
+[Service]
+ExecStart=/usr/bin/rmtfs -r -P -s
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

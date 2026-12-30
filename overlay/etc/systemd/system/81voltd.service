@@ -1,0 +1,14 @@
+[Unit]
+Description=Qualcomm IMS Data Daemon (81voltd)
+After=ModemManager.service
+Requires=ModemManager.service
+
+[Service]
+Type=simple
+Environment=G_MESSAGES_DEBUG=all
+ExecStart=/usr/bin/81voltd
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
