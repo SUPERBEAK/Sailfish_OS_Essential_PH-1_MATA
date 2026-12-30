@@ -1,0 +1,36 @@
+# Build outputs, SDK chroots, reference clones, and local repos
+out/
+sdks/
+ref/
+src/
+local-repo/
+targets/
+toolings/
+droid-config-mata/droid-configs-device/
+
+# Binary images, archives, and RPMs
+*.img
+*.tar
+*.tar.gz
+*.tar.bz2
+*.tar.xz
+*.tar.7z
+*.cpio.gz
+*.rpm
+*.o
+*.a
+*.so
+*.so.*
+
+# Proprietary firmware & keys (NEVER commit)
+*.mbn
+*.mdt
+*.b[0-9][0-9]
+*.bin
+*.dat
+*.fw
+*.fw2
+*.jsn
+ssh_keys/
+*_key
+*_key.pub
