@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/qrtr.h>
+#include <linux/uinput.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -191,6 +192,10 @@ struct daemon_state {
 	struct claim_list prox_claims;
 
 	bool debug;
+	bool uinput_mode;
+	int  uinput_accel_fd;
+	int  uinput_als_fd;
+	int  uinput_prox_fd;
 #ifndef MATA_SENSORD_UNIT_TEST
 	sd_bus *bus;
 #endif
@@ -260,6 +265,96 @@ static const uint8_t *tlv_find(const uint8_t *payload, size_t payload_len,
 		off += 3 + l;
 	}
 	return NULL;
+}
+
+/* ---------- uinput virtual evdev devices for Sailfish sensorfwd ---------- */
+
+static void uinput_emit(int fd, uint16_t type, uint16_t code, int32_t val)
+{
+	if (fd < 0)
+		return;
+	struct input_event ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.type = type;
+	ev.code = code;
+	ev.value = val;
+	(void)write(fd, &ev, sizeof(ev));
+}
+
+static int uinput_create_abs(const char *name, const uint16_t *codes, int ncodes,
+			     int32_t min_v, int32_t max_v)
+{
+	int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		fprintf(stderr, "mata-sensord: open(/dev/uinput) failed for %s: %s\n",
+			name, strerror(errno));
+		return -1;
+	}
+	ioctl(fd, UI_SET_EVBIT, EV_SYN);
+	ioctl(fd, UI_SET_EVBIT, EV_ABS);
+
+	struct uinput_user_dev uud;
+	memset(&uud, 0, sizeof(uud));
+	snprintf(uud.name, UINPUT_MAX_NAME_SIZE, "%s", name);
+	uud.id.bustype = BUS_VIRTUAL;
+	uud.id.vendor  = 0x2e17;
+	uud.id.product = 0x0001;
+	uud.id.version = 1;
+
+	for (int i = 0; i < ncodes; i++) {
+		ioctl(fd, UI_SET_ABSBIT, codes[i]);
+		uud.absmin[codes[i]] = min_v;
+		uud.absmax[codes[i]] = max_v;
+	}
+
+	if (write(fd, &uud, sizeof(uud)) != (ssize_t)sizeof(uud) ||
+	    ioctl(fd, UI_DEV_CREATE) < 0) {
+		fprintf(stderr, "mata-sensord: UI_DEV_CREATE failed for %s: %s\n",
+			name, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	fprintf(stderr, "mata-sensord: created uinput device '%s'\n", name);
+	return fd;
+}
+
+static int uinput_create_prox(const char *name)
+{
+	int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	ioctl(fd, UI_SET_EVBIT, EV_SYN);
+	ioctl(fd, UI_SET_EVBIT, EV_ABS);
+	ioctl(fd, UI_SET_EVBIT, EV_SW);
+	ioctl(fd, UI_SET_ABSBIT, ABS_DISTANCE);
+	ioctl(fd, UI_SET_SWBIT, SW_FRONT_PROXIMITY);
+
+	struct uinput_user_dev uud;
+	memset(&uud, 0, sizeof(uud));
+	snprintf(uud.name, UINPUT_MAX_NAME_SIZE, "%s", name);
+	uud.id.bustype = BUS_VIRTUAL;
+	uud.id.vendor  = 0x2e17;
+	uud.id.product = 0x0002;
+	uud.id.version = 1;
+	uud.absmin[ABS_DISTANCE] = 0;
+	uud.absmax[ABS_DISTANCE] = 10;
+
+	if (write(fd, &uud, sizeof(uud)) != (ssize_t)sizeof(uud) ||
+	    ioctl(fd, UI_DEV_CREATE) < 0) {
+		close(fd);
+		return -1;
+	}
+	fprintf(stderr, "mata-sensord: created uinput device '%s'\n", name);
+	return fd;
+}
+
+static void uinput_init_all(struct daemon_state *st)
+{
+	const uint16_t accel_codes[] = { ABS_X, ABS_Y, ABS_Z };
+	const uint16_t als_codes[]   = { ABS_MISC };
+	st->uinput_accel_fd = uinput_create_abs("mata-accel", accel_codes, 3, -32768, 32767);
+	st->uinput_als_fd   = uinput_create_abs("mata-als", als_codes, 1, 0, 65535);
+	st->uinput_prox_fd  = uinput_create_prox("mata-proximity");
 }
 
 /* ---------- Orientation & Tilt state machine ---------- */
@@ -639,6 +734,17 @@ static void parse_smgr_report_ind(struct daemon_state *st,
 			double ay = (double)d0 / 65536.0;
 			double az = -(double)d2 / 65536.0;
 
+			if (st->uinput_accel_fd >= 0) {
+				/* sensorfwd accelerometeradaptor expects milli-G (1000 = 1g) */
+				int32_t mgx = (int32_t)(ax * (1000.0 / 9.80665));
+				int32_t mgy = (int32_t)(ay * (1000.0 / 9.80665));
+				int32_t mgz = (int32_t)(az * (1000.0 / 9.80665));
+				uinput_emit(st->uinput_accel_fd, EV_ABS, ABS_X, mgx);
+				uinput_emit(st->uinput_accel_fd, EV_ABS, ABS_Y, mgy);
+				uinput_emit(st->uinput_accel_fd, EV_ABS, ABS_Z, mgz);
+				uinput_emit(st->uinput_accel_fd, EV_SYN, SYN_REPORT, 0);
+			}
+
 			const char *new_ori = compute_orientation(ax, ay, az, st->orientation);
 			const char *new_tilt = compute_tilt(ax, ay, az);
 			if (st->debug)
@@ -659,6 +765,10 @@ static void parse_smgr_report_ind(struct daemon_state *st,
 				lux = 0.0;
 			if (fabs(lux - st->light_lux) >= 0.5) {
 				st->light_lux = lux;
+				if (st->uinput_als_fd >= 0) {
+					uinput_emit(st->uinput_als_fd, EV_ABS, ABS_MISC, (int32_t)lux);
+					uinput_emit(st->uinput_als_fd, EV_SYN, SYN_REPORT, 0);
+				}
 				if (st->debug)
 					fprintf(stderr, "mata-sensord: LIGHT %.1f lux\n", lux);
 				emit_prop_changed(st, "LightLevel");
@@ -668,6 +778,11 @@ static void parse_smgr_report_ind(struct daemon_state *st,
 			bool near = ((d0 >> 16) != 0);
 			if (near != st->prox_near) {
 				st->prox_near = near;
+				if (st->uinput_prox_fd >= 0) {
+					uinput_emit(st->uinput_prox_fd, EV_ABS, ABS_DISTANCE, near ? 0 : 5);
+					uinput_emit(st->uinput_prox_fd, EV_SW, SW_FRONT_PROXIMITY, near ? 1 : 0);
+					uinput_emit(st->uinput_prox_fd, EV_SYN, SYN_REPORT, 0);
+				}
 				if (st->debug)
 					fprintf(stderr, "mata-sensord: PROX near=%d\n", near);
 				emit_prop_changed(st, "ProximityNear");
@@ -742,7 +857,7 @@ static void smgr_sync_streams(struct daemon_state *st)
 	uint8_t buf[128];
 	size_t n;
 
-	bool want_accel = (st->accel_claims.count > 0);
+	bool want_accel = st->uinput_mode || (st->accel_claims.count > 0);
 	if (want_accel != st->accel_streaming) {
 		n = build_smgr_report_req(++st->next_txn_id, REPORT_ID_ACCEL,
 					  want_accel ? SNS_SMGR_REPORT_ACTION_ADD_V01
@@ -756,7 +871,7 @@ static void smgr_sync_streams(struct daemon_state *st)
 		}
 	}
 
-	bool want_light = (st->light_claims.count > 0);
+	bool want_light = st->uinput_mode || (st->light_claims.count > 0);
 	if (want_light != st->light_streaming) {
 		n = build_smgr_report_req(++st->next_txn_id, REPORT_ID_LIGHT,
 					  want_light ? SNS_SMGR_REPORT_ACTION_ADD_V01
@@ -770,7 +885,7 @@ static void smgr_sync_streams(struct daemon_state *st)
 		}
 	}
 
-	bool want_prox = (st->prox_claims.count > 0);
+	bool want_prox = st->uinput_mode || (st->prox_claims.count > 0);
 	if (want_prox != st->prox_streaming) {
 		n = build_smgr_report_req(++st->next_txn_id, REPORT_ID_PROX,
 					  want_prox ? SNS_SMGR_REPORT_ACTION_ADD_V01
@@ -1167,6 +1282,9 @@ int main(int argc, char **argv)
 	memset(&st, 0, sizeof(st));
 	st.reg_fd      = -1;
 	st.smgr_fd     = -1;
+	st.uinput_accel_fd = -1;
+	st.uinput_als_fd   = -1;
+	st.uinput_prox_fd  = -1;
 	st.orientation = "undefined";
 	st.tilt        = "undefined";
 
@@ -1174,9 +1292,14 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--debug") == 0)
 			st.debug = true;
+		else if (strcmp(argv[i], "--uinput") == 0)
+			st.uinput_mode = true;
 		else if (strcmp(argv[i], "--reg") == 0 && i + 1 < argc)
 			reg_path = argv[++i];
 	}
+
+	if (st.uinput_mode)
+		uinput_init_all(&st);
 
 	signal(SIGINT, handle_sig);
 	signal(SIGTERM, handle_sig);

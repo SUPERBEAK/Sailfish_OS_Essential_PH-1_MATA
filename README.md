@@ -21,11 +21,12 @@ Pure mainline Linux (`6.12.123` LTS, `aarch64`) port of **Sailfish OS `5.1.0.11`
 | **Backlight, Power & Volume** | Working | `pmi8998_wled` (`/sys/class/backlight/backlight`), `pm8941_pwrkey`, `gpio-keys`, `mce` |
 | **Haptics** | Working | `pmi8998_haptics` (`FF_RUMBLE`) via `ngfd` `ffmemless` |
 | **Battery & Charging** | Working | `pmi8998_fg` + `pmi8998-charger` |
-| **Sensors** | Working | `mata-sensord` (9 SLPI sensors: Accel, Gyro, Mag, Pressure, Prox/ALS, RGB, Humidity, UV, Hall) + `net.hadess.SensorProxy` D-Bus policy |
+| **Sensors (Auto-Rotate, ALS, Proximity)** | Working | `mata-sensord --uinput` bridges SLPI sensors (Accel, Gyro, Mag, Pressure, Prox/ALS, RGB, Humidity, UV, Hall) into native Sailfish `sensorfwd` (`accelerometeradaptor`, `alsadaptor-evdev`, `proximityadaptor-evdev`) |
 | **USB-C Networking & SSH** | Working | `a800000.usb` configfs ECM (`192.168.2.15`) + `usb-moded` + `sshd` |
-| **Cameras** | WIP | `libcamera 0.8.0` + Adreno 540 GPU SoftISP captures 720p ~11 FPS via `libcamerasrc`; `jolla-camera` live viewfinder currently black (WIP) |
-| **VoLTE Voice Calls** | WIP | Verizon IMS `Voice service: available` via `81voltd`; `org.ofono.VoiceCallManager` call audio routing WIP |
-| **Waydroid** | WIP | Container boots & renders Android apps on Sailfish Wayland; touch input inside Waydroid windows WIP |
+| **Cameras (Rear, Front, Mono)** | Working | Native Silica [`mata-camera`](mata-camera/) app using separate-process `libcamerasrc` + Adreno 540 GPU SoftISP (`LIBCAMERA_SOFTISP_MODE=gpu`), `ak7375` manual focus slider, white LED torch toggle, and JPEG capture to Gallery |
+| **Waydroid** | Working | LineageOS container + `waydroid-runner` nested compositor with working multitouch and Aurora Store |
+| **VoLTE Voice Calls** | WIP | Verizon IMS `Voice service: available` via `81voltd`; `org.ofono.VoiceCallManager` call/audio routing WIP |
+| **GPS / NFC** | WIP | Modem `QMI_LOC` GNSS and `nfc0` (NXP PN80T) integration pending |
 
 ---
 
@@ -66,5 +67,6 @@ Pure mainline Linux (`6.12.123` LTS, `aarch64`) port of **Sailfish OS `5.1.0.11`
 - [`build_mesa_freedreno.sh`](build_mesa_freedreno.sh) — Cross-compiles Mesa `24.1.3` (`freedreno` + `swrast`, `<= GLIBC_2.41`).
 - [`build_libcamera.sh`](build_libcamera.sh) — Cross-compiles `libcamera 0.8.0` (`simple` + GPU `softisp` + GStreamer + `v4l2-compat`).
 - [`build_modemmanager.sh`](build_modemmanager.sh) — Cross-compiles `libqrtr-glib`, `libqmi`, `ModemManager 1.24.0`, and `libmata-qmi-uim-fix.so`.
+- [`mata-camera/`](mata-camera/) & [`build_mata_camera.sh`](build_mata_camera.sh) — Native Sailfish OS Silica camera app using a separate-process Adreno 540 GPU SoftISP `libcamera` pipeline, `ak7375` focus control, and white LED torch toggle.
 - [`build_81voltd.sh`](build_81voltd.sh) — Cross-compiles `81voltd` for Qualcomm IMS Data (`QMI_IMSDCM`).
 - [`SAILFISH_PORT_PLAN.md`](SAILFISH_PORT_PLAN.md) — Phased bring-up plan and architecture notes.

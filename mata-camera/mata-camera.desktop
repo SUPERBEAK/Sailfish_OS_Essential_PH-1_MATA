@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Icon=icon-launcher-camera
+Exec=/usr/bin/mata-camera
+Categories=AudioVideo;Photography;
+
+[X-Sailjail]
+Sandboxing=Disabled

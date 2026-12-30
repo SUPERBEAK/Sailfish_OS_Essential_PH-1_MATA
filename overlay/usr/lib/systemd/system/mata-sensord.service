@@ -6,7 +6,7 @@ Before=iio-sensor-proxy.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/mata-sensord
+ExecStart=/usr/bin/mata-sensord --uinput
 Restart=on-failure
 RestartSec=1
 
