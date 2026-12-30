@@ -46,16 +46,20 @@ echo "=== [2/8] Extracting clean Sailfish OS 5.1.0.11 aarch64 rootfs ==="
 sudo tar -xjf "$TARBALL" -C "$MNT" --numeric-owner
 
 echo "=== [3/8] Installing mainline Linux 6.12.123 kernel modules ==="
-mkdir -p /tmp/sfos-ksrc /tmp/sfos-mods
-mountpoint -q /tmp/sfos-ksrc || sudo mount --bind "$KERNEL_SRC" /tmp/sfos-ksrc
-rm -rf /tmp/sfos-mods/*
-make -C /tmp/sfos-ksrc O="$KERNEL_BUILD" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-    INSTALL_MOD_PATH=/tmp/sfos-mods INSTALL_MOD_STRIP=1 modules_install >/dev/null
-sudo umount /tmp/sfos-ksrc
 sudo mkdir -p "$MNT/lib/modules"
-sudo cp -a /tmp/sfos-mods/lib/modules/. "$MNT/lib/modules/"
+if [ -d "$SCRIPT_DIR/out/release-modules" ] && [ -n "$(ls -A "$SCRIPT_DIR/out/release-modules")" ]; then
+    sudo cp -a "$SCRIPT_DIR/out/release-modules/." "$MNT/lib/modules/"
+else
+    mkdir -p /tmp/sfos-ksrc /tmp/sfos-mods
+    mountpoint -q /tmp/sfos-ksrc || sudo mount --bind "$KERNEL_SRC" /tmp/sfos-ksrc
+    rm -rf /tmp/sfos-mods/*
+    make -C /tmp/sfos-ksrc O="$KERNEL_BUILD" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+        INSTALL_MOD_PATH=/tmp/sfos-mods INSTALL_MOD_STRIP=1 modules_install >/dev/null
+    sudo umount /tmp/sfos-ksrc
+    sudo cp -a /tmp/sfos-mods/lib/modules/. "$MNT/lib/modules/"
+    rm -rf /tmp/sfos-mods
+fi
 sudo chown -R 0:0 "$MNT/lib/modules"
-rm -rf /tmp/sfos-mods
 KVER="$(ls "$MNT/lib/modules" | head -n 1)"
 sudo depmod -b "$MNT" "$KVER" 2>/dev/null || true
 
@@ -113,12 +117,17 @@ if [ -d "$SCRIPT_DIR/out/libcamera-stage/usr" ]; then
 fi
 
 # ModemManager 1.24.0 + libqmi + libqrtr-glib + libmata-qmi-uim-fix.so
-if [ -d /tmp/sfos-mm-stage/usr ]; then
-    sudo cp -a /tmp/sfos-mm-stage/usr/. "$MNT/usr/"
-    [ -d /tmp/sfos-mm-stage/etc ] && sudo cp -a /tmp/sfos-mm-stage/etc/. "$MNT/etc/"
-    if [ -d /tmp/sfos-mm-stage/usr/lib/udev/rules.d ]; then
+MM_STAGE="$SCRIPT_DIR/out/mm-stage"
+[ -d "$MM_STAGE/usr" ] || MM_STAGE="/tmp/sfos-mm-stage"
+if [ -d "$MM_STAGE/usr" ]; then
+    sudo cp -a "$MM_STAGE/usr/." "$MNT/usr/"
+    [ -d "$MM_STAGE/etc" ] && sudo cp -a "$MM_STAGE/etc/." "$MNT/etc/"
+    if [ -d "$MM_STAGE/lib/udev/rules.d" ]; then
         sudo mkdir -p "$MNT/lib/udev/rules.d"
-        sudo cp -a /tmp/sfos-mm-stage/usr/lib/udev/rules.d/. "$MNT/lib/udev/rules.d/"
+        sudo cp -a "$MM_STAGE/lib/udev/rules.d/." "$MNT/lib/udev/rules.d/"
+    elif [ -d "$MM_STAGE/usr/lib/udev/rules.d" ]; then
+        sudo mkdir -p "$MNT/lib/udev/rules.d"
+        sudo cp -a "$MM_STAGE/usr/lib/udev/rules.d/." "$MNT/lib/udev/rules.d/"
     fi
 fi
 
