@@ -1,3 +1,5 @@
 [desktop/sailfish/silica]
 theme_pixel_ratio=2.0
 theme_icon_subdir='z2.0'
+cutouts=[[564, 0, 184, 145]]
+rounded_corners=[48, 48, 24, 24]

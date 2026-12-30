@@ -1,0 +1,12 @@
+[Unit]
+Description=Set stable MAC address on wlan0 for Essential PH-1
+After=rmtfs.service sys-subsystem-net-devices-wlan0.device
+Before=wpa_supplicant.service connman.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/setup-wlan-mac.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

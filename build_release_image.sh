@@ -161,7 +161,7 @@ fi
 
 echo "=== [7/8] Applying overlay configs, USB-C SSH hardening, and enabling services ==="
 sudo cp -a "$SCRIPT_DIR/overlay/." "$MNT/"
-sudo chmod 0755 "$MNT/usr/bin/mata-mm2ofono.py" "$MNT/usr/bin/setup-bt-address.sh"
+sudo chmod 0755 "$MNT/usr/bin/mata-mm2ofono.py" "$MNT/usr/bin/setup-bt-address.sh" "$MNT/usr/bin/setup-wlan-mac.sh"
 
 # Remove conflicting sshd.socket so sshd.service listens cleanly on usb0/wlan0
 sudo rm -f "$MNT/etc/systemd/system/sockets.target.wants/sshd.socket" \
@@ -213,6 +213,7 @@ for svc in \
     diag-router.service \
     rmtfs.service \
     tqftpserv.service \
+    setup-wlan-mac.service \
     setup-bt-address.service \
     ModemManager.service \
     81voltd.service \
