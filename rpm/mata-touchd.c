@@ -68,6 +68,7 @@ struct utf_touch_event {
 } __attribute__((packed));
 
 static volatile sig_atomic_t g_running = 1;
+static volatile sig_atomic_t g_pm_req = 0; /* 1 = suspend (SIGUSR1), 2 = resume (SIGUSR2) */
 
 static pthread_mutex_t g_state_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_state_cond = PTHREAD_COND_INITIALIZER;
@@ -78,6 +79,16 @@ static uint32_t g_utf_h = 0;
 static void on_signal(int sig) {
     (void)sig;
     g_running = 0;
+}
+
+static void on_sigusr1(int sig) {
+    (void)sig;
+    g_pm_req = 1;
+}
+
+static void on_sigusr2(int sig) {
+    (void)sig;
+    g_pm_req = 2;
 }
 
 /* Stub required when linking libsdsprpc.a without libyaml */
@@ -239,15 +250,15 @@ static int64_t suspend_time_ns(void) {
            ((int64_t)bt.tv_nsec - (int64_t)mt.tv_nsec);
 }
 
-static void resume_qtc800s(void) {
+static void resume_qtc800s(bool fast_wake) {
     /* Wait for NT35597 panel + QTC800S power rails to stabilize */
-    usleep(300000);
+    usleep(fast_wake ? 50000 : 300000);
 
     int ret = utf_simple_cmd(g_rpc_h, SC_UTF_START, g_utf_h);
     if (ret != 0) {
         fprintf(stderr, "mata-touchd: UTF_Start returned %d, trying DeInit+Init+Start\n", ret);
         utf_simple_cmd(g_rpc_h, SC_UTF_DEINIT, g_utf_h);
-        usleep(50000);
+        usleep(150000);
         int iret = utf_init_cmd(g_rpc_h, g_utf_h);
         ret = utf_simple_cmd(g_rpc_h, SC_UTF_START, g_utf_h);
         printf("mata-touchd: DeInit+Init(%d)+Start(%d)\n", iret, ret);
@@ -266,33 +277,79 @@ static void *dpms_monitor_thread(void *arg) {
     (void)arg;
     char dpms_path[256] = {0};
 
-    for (int i = 0; i < 120 && g_running; i++) {
+    for (int i = 0; i < 40 && g_running; i++) {
         if (find_dpms_path(dpms_path, sizeof(dpms_path)))
             break;
         usleep(250000);
     }
 
     if (dpms_path[0]) {
-        printf("mata-touchd: monitoring display power at %s\n", dpms_path);
+        printf("mata-touchd: monitoring display power at %s (+ SIGUSR1/SIGUSR2)\n", dpms_path);
         fflush(stdout);
     } else {
-        fprintf(stderr, "mata-touchd: warning: no DSI dpms sysfs node found\n");
+        fprintf(stderr, "mata-touchd: warning: no DSI dpms sysfs node found (using SIGUSR1/SIGUSR2)\n");
     }
 
     bool prev_on = dpms_path[0] ? read_dpms_on(dpms_path, true) : true;
+    bool sig_suspended = false;
     int64_t prev_susp_ns = suspend_time_ns();
+    int tick = 0;
 
     while (g_running) {
-        usleep(250000);
+        usleep(50000);
         if (!g_running)
             break;
+
+        /* Handle explicit MCE/PM signals first (instant response) */
+        sig_atomic_t req = g_pm_req;
+        if (req != 0) {
+            g_pm_req = 0;
+            if (req == 1 && !sig_suspended) {
+                sig_suspended = true;
+                printf("mata-touchd: SIGUSR1 (display off) -> stopping QTC800S\n");
+                fflush(stdout);
+
+                pthread_mutex_lock(&g_state_mtx);
+                g_display_on = false;
+                pthread_mutex_unlock(&g_state_mtx);
+
+                int ret = utf_simple_cmd(g_rpc_h, SC_UTF_STOP, g_utf_h);
+                printf("mata-touchd: UTF_Stop returned %d\n", ret);
+                fflush(stdout);
+            } else if (req == 2) {
+                sig_suspended = false;
+                printf("mata-touchd: SIGUSR2 (display on) -> resuming QTC800S\n");
+                fflush(stdout);
+                resume_qtc800s(true);
+            }
+            prev_susp_ns = suspend_time_ns();
+            continue;
+        }
+
+        /* Poll DRM DPMS & suspend-time every 250ms (5 * 50ms) */
+        if (++tick < 5)
+            continue;
+        tick = 0;
 
         int64_t cur_susp_ns = suspend_time_ns();
         bool resumed_from_suspend = (cur_susp_ns - prev_susp_ns) > 500000000LL;
         prev_susp_ns = cur_susp_ns;
 
-        if (!dpms_path[0])
+        if (sig_suspended)
             continue;
+
+        if (!dpms_path[0]) {
+            if (resumed_from_suspend) {
+                printf("mata-touchd: system resume -> re-syncing QTC800S\n");
+                fflush(stdout);
+                pthread_mutex_lock(&g_state_mtx);
+                g_display_on = false;
+                pthread_mutex_unlock(&g_state_mtx);
+                utf_simple_cmd(g_rpc_h, SC_UTF_STOP, g_utf_h);
+                resume_qtc800s(true);
+            }
+            continue;
+        }
 
         bool cur_on = read_dpms_on(dpms_path, prev_on);
         if (prev_on && !cur_on) {
@@ -309,7 +366,7 @@ static void *dpms_monitor_thread(void *arg) {
         } else if (!prev_on && cur_on) {
             printf("mata-touchd: display On -> resuming QTC800S\n");
             fflush(stdout);
-            resume_qtc800s();
+            resume_qtc800s(false);
         } else if (resumed_from_suspend && prev_on && cur_on) {
             printf("mata-touchd: system resume with display On -> re-syncing QTC800S\n");
             fflush(stdout);
@@ -319,7 +376,7 @@ static void *dpms_monitor_thread(void *arg) {
             pthread_mutex_unlock(&g_state_mtx);
 
             utf_simple_cmd(g_rpc_h, SC_UTF_STOP, g_utf_h);
-            resume_qtc800s();
+            resume_qtc800s(true);
         }
         prev_on = cur_on;
     }
@@ -339,6 +396,8 @@ int main(int argc, char **argv) {
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+    signal(SIGUSR1, on_sigusr1);
+    signal(SIGUSR2, on_sigusr2);
 
     int ufd = create_uinput_device();
     if (ufd < 0)
@@ -414,6 +473,7 @@ int main(int argc, char **argv) {
     bool slot_active[MAX_SLOTS];
     memset(slot_active, 0, sizeof(slot_active));
     bool any_down = false;
+    int err_streak = 0;
     struct utf_touch_event ev;
 
     while (g_running) {
@@ -443,12 +503,23 @@ int main(int argc, char **argv) {
             if (!on) {
                 /* Expected when UTF_Stop unblocks GetTouchEvent on display Off */
                 release_all_slots(ufd, slot_active, &any_down);
+                err_streak = 0;
                 continue;
             }
-            fprintf(stderr, "mata-touchd: GetTouchEvent error %d (retrying)\n", ret);
-            usleep(100000);
+            err_streak++;
+            fprintf(stderr, "mata-touchd: GetTouchEvent error %d (streak=%d)\n", ret, err_streak);
+            if (err_streak >= 3) {
+                fprintf(stderr, "mata-touchd: re-syncing QTC800S after errors\n");
+                release_all_slots(ufd, slot_active, &any_down);
+                utf_simple_cmd(h, SC_UTF_STOP, utf_h);
+                resume_qtc800s(true);
+                err_streak = 0;
+            } else {
+                usleep(100000);
+            }
             continue;
         }
+        err_streak = 0;
 
         bool cur_active[MAX_SLOTS];
         memset(cur_active, 0, sizeof(cur_active));

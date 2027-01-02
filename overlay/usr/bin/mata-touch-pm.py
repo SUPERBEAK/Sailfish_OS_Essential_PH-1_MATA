@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """
-mata-touch-pm.py — Essential Phone PH-1 SLPI / QTC800S power-management bridge.
+mata-touch-pm.py — Essential Phone PH-1 QTC800S display power-management bridge.
 
-Listens to Sailfish MCE's com.nokia.mce.signal.display_status_ind:
-  - On display "off": cleanly stops mata-touchd, mata-sensord, and SLPI (remoteproc1)
-    so s2idle never interrupts FastRPC (ERESTARTSYS 512) or fails task freezing.
-  - On display "on": restarts SLPI (remoteproc1), waits for /dev/fastrpc-sdsp,
-    and starts a fresh mata-touchd + mata-sensord session so touch always works on wake.
+Sailfish OS / Lipstick does not toggle /sys/class/drm/card0-DSI-1/dpms when
+blanking the screen. This daemon listens to MCE's display_status_ind D-Bus
+signal and notifies mata-touchd via SIGUSR1 (display off -> UTF_Stop + idle)
+and SIGUSR2 (display on -> UTF_Start / DeInit+Init+Start), keeping the single
+FastRPC session alive and never stopping SLPI (which triggers mainline
+qcom_fastrpc CMA/assign_mem errors on restart).
 """
 
-import glob
 import logging
-import os
 import signal
 import subprocess
-import time
 
 from gi.repository import Gio, GLib
 
@@ -25,74 +23,26 @@ logging.basicConfig(
 log = logging.getLogger("mata-touch-pm")
 
 
-def find_slpi_remoteproc():
-    for path in sorted(glob.glob("/sys/class/remoteproc/remoteproc*")):
-        try:
-            with open(os.path.join(path, "name"), "r") as f:
-                if f.read().strip() == "slpi":
-                    return path
-        except Exception:
-            pass
-    return "/sys/class/remoteproc/remoteproc1"
-
-
-def write_file(path, val):
-    try:
-        with open(path, "w") as f:
-            f.write(val)
-        return True
-    except Exception as e:
-        log.warning("write %s -> %s failed: %s", val, path, e)
-        return False
-
-
-def read_file(path):
-    try:
-        with open(path, "r") as f:
-            return f.read().strip()
-    except Exception:
-        return ""
-
-
 class MataTouchPM:
     def __init__(self):
-        self.slpi = find_slpi_remoteproc()
-        self.state_file = os.path.join(self.slpi, "state")
-        self.is_off = False
-        log.info("Using SLPI remoteproc at %s", self.slpi)
+        self.last_state = None
 
-    def suspend_touch(self):
-        if self.is_off:
-            return
-        self.is_off = True
-        log.info("Display off -> stopping mata-touchd, mata-sensord, and SLPI")
-        subprocess.run(["systemctl", "stop", "mata-touchd", "mata-sensord"], check=False)
-        if read_file(self.state_file) == "running":
-            write_file(self.state_file, "stop")
-
-    def resume_touch(self):
-        if not self.is_off:
-            # Even if not marked off, ensure mata-touchd is running
-            r = subprocess.run(["systemctl", "is-active", "--quiet", "mata-touchd"])
-            if r.returncode == 0:
-                return
-        self.is_off = False
-        log.info("Display on -> starting SLPI, mata-sensord, and mata-touchd")
-        if read_file(self.state_file) != "running":
-            write_file(self.state_file, "start")
-        for _ in range(25):
-            if os.path.exists("/dev/fastrpc-sdsp"):
-                break
-            time.sleep(0.2)
-        subprocess.run(["systemctl", "reset-failed", "mata-touchd", "mata-sensord"], check=False)
-        subprocess.run(["systemctl", "start", "mata-sensord", "mata-touchd"], check=False)
+    def send_sig(self, sig_name):
+        subprocess.run(
+            ["systemctl", "kill", "-s", sig_name, "--kill-who=main", "mata-touchd.service"],
+            check=False,
+        )
 
     def on_display_status(self, conn, sender, path, iface, sig, params, user_data):
         status = params.unpack()[0]
-        if status == "off":
-            self.suspend_touch()
-        elif status == "on":
-            self.resume_touch()
+        if status == "off" and self.last_state != "off":
+            self.last_state = "off"
+            log.info("Display off -> SIGUSR1 to mata-touchd (UTF_Stop)")
+            self.send_sig("SIGUSR1")
+        elif status == "on" and self.last_state != "on":
+            self.last_state = "on"
+            log.info("Display on -> SIGUSR2 to mata-touchd (UTF_Start)")
+            self.send_sig("SIGUSR2")
 
 
 def main():
