@@ -161,7 +161,7 @@ fi
 
 echo "=== [7/8] Applying overlay configs, USB-C SSH hardening, and enabling services ==="
 sudo cp -a "$SCRIPT_DIR/overlay/." "$MNT/"
-sudo chmod 0755 "$MNT/usr/bin/mata-mm2ofono.py" "$MNT/usr/bin/mata-geoclue-gnss.py" "$MNT/usr/bin/setup-bt-address.sh" "$MNT/usr/bin/setup-wlan-mac.sh"
+sudo chmod 0755 "$MNT/usr/bin/mata-mm2ofono.py" "$MNT/usr/bin/mata-geoclue-gnss.py" "$MNT/usr/bin/mata-touch-pm.py" "$MNT/usr/bin/setup-bt-address.sh" "$MNT/usr/bin/setup-wlan-mac.sh"
 
 # Remove conflicting sshd.socket so sshd.service listens cleanly on usb0/wlan0
 sudo rm -f "$MNT/etc/systemd/system/sockets.target.wants/sshd.socket" \
@@ -209,6 +209,7 @@ sudo chmod 0755 "$MNT/usr/bin/droid/setup-configfs.sh"
 sudo mkdir -p "$MNT/etc/systemd/system/multi-user.target.wants"
 for svc in \
     mata-touchd.service \
+    mata-touch-pm.service \
     mata-sensord.service \
     diag-router.service \
     rmtfs.service \
