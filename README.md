@@ -10,23 +10,25 @@ Pure mainline Linux (`6.12.123` LTS, `aarch64`) port of **Sailfish OS `5.1.0.11`
 
 | Subsystem | Status | Notes |
 | :--- | :--- | :--- |
-| **Mainline Kernel** | Working | Linux `6.12.123` (`Image.pigz-dtb` ≤ `6,983,680` B ABL limit) |
-| **Display & Compositor** | Working | 1312×2560 @ 60 Hz DSC (`msm_dpu` + `NT35597`) + Lipstick `eglfs_kms` (`2.0×` Silica + `z2.0` icons) |
+| **Mainline Kernel** | Working | Linux `6.12.123` (`Image.pigz-dtb` ≤ `6,983,680` B ABL limit, `CONFIG_PM_AUTOSLEEP=y` for `s2idle` deep sleep) |
+| **Display & Compositor** | Working | 1312×2560 @ 60 Hz DSC (`msm_dpu` + `NT35597`), native center notch cutout (`cutouts=[[564, 0, 184, 145]]`) & rounded corners, Lipstick `eglfs_kms` (`2.0×` Silica + `z2.0` icons) |
 | **GPU Acceleration** | Working | Adreno 540 (`FD540`) hardware GLES 3.1 via custom Mesa `24.1.3` (`freedreno`, `msm_dri.so`) |
 | **Touchscreen** | Working | QTC800S SLPI multitouch via `mata-touchd` (`/dev/fastrpc-sdsp` → `/dev/uinput`) |
-| **Wi-Fi (`wlan0`)** | Working | WCN3990 (`ath10k_snoc`) + `diag-router` + `rmtfs` + `tqftpserv` + `connman` / `wpa_supplicant` |
+| **Wi-Fi (`wlan0`)** | Working | WCN3990 (`ath10k_snoc`) + `setup-wlan-mac.service` (persistent MAC) + `diag-router` + `rmtfs` + `tqftpserv` + `connman` |
 | **Bluetooth 5.0 (`hci0`)** | Working | WCN3990 + `setup-bt-address.service` (`btmgmt` public BD_ADDR fix) + BlueZ 5 |
 | **Cellular (4G LTE + SMS over IMS)** | Working | `ModemManager 1.24.0` + `libmata-qmi-uim-fix.so` + `81voltd` (Verizon IMS registered!) + `mata-mm2ofono.py` (`org.ofono` + `org.nemomobile.ofono` bridge). Mobile data (`qmapmux0.0`) & native Sailfish Messages SMS verified! |
-| **Audio (Speaker)** | Working | ADSP APR + `TFA9891` + Essential-PH1 ALSA UCM2 + PulseAudio |
+| **GPS / GNSS** | Working | Snapdragon 835 `QMI_LOC` (`standalone` + NMEA) bridged on-demand into Sailfish Location via [`mata-geoclue-gnss.py`](overlay/usr/bin/mata-geoclue-gnss.py) |
+| **Audio & Volume Control** | Working | ADSP APR + `TFA9891` speaker + Essential-PH1 ALSA UCM2 + PulseAudio `module-meego-mainvolume` & `module-dbus-protocol` (working hardware Volume Up/Down) |
+| **Power & Deep Sleep** | Working | `schedutil` governor on all 8 Kryo 280 cores, `cpu-sleep` power collapse, GPU runtime PM, `CONFIG_PM_AUTOSLEEP=y` (`s2idle`), display-off SLPI sensor pause |
 | **Backlight, Power & Volume** | Working | `pmi8998_wled` (`/sys/class/backlight/backlight`), `pm8941_pwrkey`, `gpio-keys`, `mce` |
 | **Haptics** | Working | `pmi8998_haptics` (`FF_RUMBLE`) via `ngfd` `ffmemless` |
 | **Battery & Charging** | Working | `pmi8998_fg` + `pmi8998-charger` |
-| **Sensors (Auto-Rotate, ALS, Proximity)** | Working | `mata-sensord --uinput` bridges SLPI sensors (Accel, Gyro, Mag, Pressure, Prox/ALS, RGB, Humidity, UV, Hall) into native Sailfish `sensorfwd` (`accelerometeradaptor`, `alsadaptor-evdev`, `proximityadaptor-evdev`) |
+| **Sensors (Auto-Rotate, ALS, Proximity)** | Working | `mata-sensord --uinput` bridges SLPI sensors into native Sailfish `sensorfwd` (`accelerometeradaptor`, `alsadaptor-evdev`, `proximityadaptor-evdev`) and pauses on display-off |
 | **USB-C Networking & SSH** | Working | `a800000.usb` configfs ECM (`192.168.2.15`) + `usb-moded` + `sshd` |
 | **Cameras (Rear, Front, Mono)** | Working | Native Silica [`mata-camera`](mata-camera/) app using separate-process `libcamerasrc` + Adreno 540 GPU SoftISP (`LIBCAMERA_SOFTISP_MODE=gpu`), `ak7375` manual focus slider, white LED torch toggle, and JPEG capture to Gallery |
 | **Waydroid** | Working | LineageOS container + `waydroid-runner` nested compositor with working multitouch and Aurora Store |
-| **VoLTE Voice Calls** | WIP | Verizon IMS `Voice service: available` via `81voltd`; `org.ofono.VoiceCallManager` call/audio routing WIP |
-| **GPS / NFC** | WIP | Modem `QMI_LOC` GNSS and `nfc0` (NXP PN80T) integration pending |
+| **VoLTE Voice Calls / Mic / Earpiece** | WIP | `org.ofono.VoiceCallManager` wired in `mata-mm2ofono.py`; internal mics/earpiece need `WCD9335` SLIMBus DT bring-up (Bluetooth headset audio path available) |
+| **NFC** | WIP | Kernel probes `/sys/class/nfc/nfc0` (NXP PN80T, `PF_NFC`); needs a native `PF_NFC` adapter plugin for Sailfish `nfcd` |
 
 ---
 
