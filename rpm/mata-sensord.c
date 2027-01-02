@@ -193,6 +193,7 @@ struct daemon_state {
 
 	bool debug;
 	bool uinput_mode;
+	bool display_off;
 	int  uinput_accel_fd;
 	int  uinput_als_fd;
 	int  uinput_prox_fd;
@@ -857,7 +858,8 @@ static void smgr_sync_streams(struct daemon_state *st)
 	uint8_t buf[128];
 	size_t n;
 
-	bool want_accel = st->uinput_mode || (st->accel_claims.count > 0);
+	bool uinput_active = st->uinput_mode && !st->display_off;
+	bool want_accel = uinput_active || (st->accel_claims.count > 0);
 	if (want_accel != st->accel_streaming) {
 		n = build_smgr_report_req(++st->next_txn_id, REPORT_ID_ACCEL,
 					  want_accel ? SNS_SMGR_REPORT_ACTION_ADD_V01
@@ -871,7 +873,7 @@ static void smgr_sync_streams(struct daemon_state *st)
 		}
 	}
 
-	bool want_light = st->uinput_mode || (st->light_claims.count > 0);
+	bool want_light = uinput_active || (st->light_claims.count > 0);
 	if (want_light != st->light_streaming) {
 		n = build_smgr_report_req(++st->next_txn_id, REPORT_ID_LIGHT,
 					  want_light ? SNS_SMGR_REPORT_ACTION_ADD_V01
@@ -885,7 +887,7 @@ static void smgr_sync_streams(struct daemon_state *st)
 		}
 	}
 
-	bool want_prox = st->uinput_mode || (st->prox_claims.count > 0);
+	bool want_prox = uinput_active || (st->prox_claims.count > 0);
 	if (want_prox != st->prox_streaming) {
 		n = build_smgr_report_req(++st->next_txn_id, REPORT_ID_PROX,
 					  want_prox ? SNS_SMGR_REPORT_ACTION_ADD_V01
@@ -1146,6 +1148,23 @@ static int on_name_owner_changed(sd_bus_message *m, void *ud, sd_bus_error *err)
 	return 0;
 }
 
+static int on_mce_display_status(sd_bus_message *m, void *ud, sd_bus_error *err)
+{
+	(void)err;
+	struct daemon_state *st = ud;
+	const char *status = NULL;
+	if (sd_bus_message_read(m, "s", &status) >= 0 && status) {
+		bool off = (strcmp(status, "off") == 0);
+		if (off != st->display_off) {
+			st->display_off = off;
+			fprintf(stderr, "mata-sensord: display %s -> %s SLPI uinput streams\n",
+				status, off ? "pausing" : "resuming");
+			smgr_sync_streams(st);
+		}
+	}
+	return 0;
+}
+
 static int try_connect_dbus(struct daemon_state *st)
 {
 	if (st->bus)
@@ -1171,6 +1190,11 @@ static int try_connect_dbus(struct daemon_state *st)
 				"NameOwnerChanged", on_name_owner_changed, st);
 	if (r < 0)
 		goto fail;
+
+	/* Pause SLPI uinput streams when Sailfish MCE blanks the screen so s2idle sleeps deeply */
+	(void)sd_bus_match_signal(st->bus, NULL, "com.nokia.mce",
+				  "/com/nokia/mce/signal", "com.nokia.mce.signal",
+				  "display_status_ind", on_mce_display_status, st);
 
 	r = sd_bus_request_name(st->bus, "net.hadess.SensorProxy", 0);
 	if (r < 0)
