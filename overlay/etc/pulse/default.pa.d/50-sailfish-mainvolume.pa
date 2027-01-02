@@ -1,0 +1,4 @@
+unload-module module-stream-restore
+load-module module-dbus-protocol
+load-module module-stream-restore-nemo restore_device=no restore_volume=yes restore_muted=no
+load-module module-meego-mainvolume virtual_stream=true
