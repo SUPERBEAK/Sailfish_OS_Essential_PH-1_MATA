@@ -1,0 +1,9 @@
+[Geoclue Provider]
+Name=Mata GNSS
+Service=org.freedesktop.Geoclue.Providers.MataGnss
+Path=/org/freedesktop/Geoclue/Providers/MataGnss
+Interfaces=org.freedesktop.Geoclue.Position;org.freedesktop.Geoclue.Velocity
+RequiresNetwork=false
+RequiresGPS=true
+ProvidesUpdates=true
+Accuracy=6
